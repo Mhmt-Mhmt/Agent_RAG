@@ -7,9 +7,6 @@ from agent.react_agent import ReactAgent
 st.title("智扫通机器人智能客服")
 st.divider()
 
-# 标题
-st.title("智扫通机器人智能客服")
-st.divider()
 
 if "agent" not in st.session_state:
     st.session_state["agent"] = ReactAgent()

@@ -1,4 +1,24 @@
 .idea
 .qoder
+.jbeval
 /logs
 md5.text
+/guis/just test
+/guis/data/app.db
+/chroma_db
+# Python 编译缓存
+__pycache__/
+*.py[cod]
+*$py.class
+
+venv/
+env/
+.env/
+# 日志文件
+*.log
+# 数据库文件
+*.sqlite3
+*.db
+# 操作系统缓存
+.DS_Store
+Thumbs.db

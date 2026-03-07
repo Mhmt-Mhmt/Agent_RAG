@@ -1,16 +1,19 @@
 import os
 import shutil
-from PySide6.QtCore import Qt, Signal
+import threading
+from PySide6.QtCore import Qt, Signal, QThread
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, 
                                 QScrollArea, QFrame, QFileDialog)
 from qfluentwidgets import (SubtitleLabel, BodyLabel, CaptionLabel, 
                             PushButton, ComboBox, SpinBox, SwitchButton,
                             CardWidget, LineEdit, PasswordLineEdit,
                             InfoBar, InfoBarPosition, MessageBox,
-                            ExpandSettingCard, SettingCardGroup)
+                            ExpandSettingCard, SettingCardGroup, IndeterminateProgressRing, ProgressBar)
 from qfluentwidgets import FluentIcon as FIF
 
-from auth_service import AuthService
+from services.auth_service import AuthService
+from rag.vector_store import VectorStoreService
+from utils.config_handler import load_agent_config, save_agent_api_keys, apply_runtime_api_env, get_api_key_policy_message
 
 
 class SettingCard(CardWidget):
@@ -152,11 +155,108 @@ class SettingsView(QWidget):
         dialog.exec()
 
 
+class CustomProgressDialog(MessageBox):
+    """自定义进度对话框，带有进度条"""
+    def __init__(self, title, content, parent=None):
+        super().__init__(title, content, parent)
+        self.progressBar = ProgressBar(self)
+        self.progressBar.setFixedWidth(200)
+        
+        # 将进度条添加到视图布局中（在标题和内容下方）
+        self.textLayout.addWidget(self.progressBar, 0, Qt.AlignCenter)
+        
+        # 隐藏默认按钮
+        self.yesButton.hide()
+        self.cancelButton.hide()
+        self.buttonGroup.hide()
+        
+    def set_message(self, msg):
+        self.contentLabel.setText(msg)
+
+    def set_progress(self, current, total):
+        if total > 0:
+            self.progressBar.setMaximum(total)
+            self.progressBar.setValue(current)
+        else:
+            self.progressBar.setMaximum(0)
+            self.progressBar.setMinimum(0)
+
+
+class KBImportWorker(QThread):
+    finished = Signal()
+    error = Signal(str)
+    progress = Signal(int, int, str)  # current, total, message
+    
+    def __init__(self, folder_path, dest_dir):
+        super().__init__()
+        self.folder_path = folder_path
+        self.dest_dir = dest_dir
+        
+    def run(self):
+        try:
+            supported_exts = ('.txt', '.csv', '.md', '.json')
+            if not os.path.exists(self.folder_path):
+                self.error.emit("文件夹不存在")
+                return
+                
+            files = [f for f in os.listdir(self.folder_path) if f.lower().endswith(supported_exts) and os.path.isfile(os.path.join(self.folder_path, f))]
+            total_files = len(files)
+            
+            if total_files == 0:
+                self.error.emit("未找到支持的文件")
+                return
+
+            # Phase 1: Copy files
+            for i, filename in enumerate(files):
+                src_path = os.path.join(self.folder_path, filename)
+                dest_path = os.path.join(self.dest_dir, filename)
+                
+                self.progress.emit(i, total_files, f"正在复制文件: {filename}")
+                shutil.copy(src_path, dest_path)
+            
+            self.progress.emit(total_files, total_files, f"文件复制完成，开始更新索引...")
+            
+            # Phase 2: Update Vector Store
+            vs = VectorStoreService()
+            
+            def report_progress(current, total, msg):
+                self.progress.emit(current, total, f"正在建立索引: {msg}")
+            
+            vs.load_document(rebuild=True, progress_callback=report_progress)
+            self.finished.emit()
+            
+        except Exception as e:
+            self.error.emit(str(e))
+
+
+class KBUpdateWorker(QThread):
+    finished = Signal()
+    error = Signal(str)
+    progress = Signal(int, int, str)  # current, total, message
+    
+    def __init__(self, rebuild=True):
+        super().__init__()
+        self.rebuild = rebuild
+        
+    def run(self):
+        try:
+            vs = VectorStoreService()
+            # 传递回调函数
+            vs.load_document(rebuild=self.rebuild, progress_callback=self.report_progress)
+            self.finished.emit()
+        except Exception as e:
+            self.error.emit(str(e))
+            
+    def report_progress(self, current, total, message):
+        self.progress.emit(current, total, message)
+
+
 class AdminSettingsView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("AdminSettingsView")
         self.setup_ui()
+        self.load_api_config_values()
     
     def setup_ui(self):
         main_layout = QVBoxLayout(self)
@@ -211,17 +311,88 @@ class AdminSettingsView(QWidget):
         api_label = BodyLabel("API\u914d\u7f6e")
         api_label.setStyleSheet("font-weight: bold; color: #666666;")
         content_layout.addWidget(api_label)
+
+        self.api_rule_label = CaptionLabel(get_api_key_policy_message())
+        self.api_rule_label.setWordWrap(True)
+        self.api_rule_label.setStyleSheet("color: #b55a00;")
+        content_layout.addWidget(self.api_rule_label)
         
-        api_card = SettingCard(FIF.DEVELOPER_TOOLS, "\u914d\u7f6e\u6587\u4ef6", "\u7f16\u8f91API Key\u7b49\u914d\u7f6e")
-        self.api_btn = PushButton("\u6253\u5f00\u914d\u7f6e")
-        self.api_btn.clicked.connect(self.open_config_folder)
-        api_card.right_layout.addWidget(self.api_btn)
-        content_layout.addWidget(api_card)
+        model_api_card = SettingCard(FIF.DEVELOPER_TOOLS, "大模型 API Key", "明文优先，留空则使用环境变量")
+        self.model_api_input = PasswordLineEdit()
+        self.model_api_input.setPlaceholderText("请输入 DashScope API Key")
+        self.model_api_input.setClearButtonEnabled(True)
+        self.model_api_input.setFixedWidth(320)
+        model_api_card.right_layout.addWidget(self.model_api_input)
+        content_layout.addWidget(model_api_card)
+
+        amap_api_card = SettingCard(FIF.DOCUMENT, "高德 API Key", "明文优先，留空则使用环境变量")
+        self.amap_api_input = PasswordLineEdit()
+        self.amap_api_input.setPlaceholderText("请输入高德 API Key")
+        self.amap_api_input.setClearButtonEnabled(True)
+        self.amap_api_input.setFixedWidth(320)
+        amap_api_card.right_layout.addWidget(self.amap_api_input)
+        content_layout.addWidget(amap_api_card)
+
+        api_save_card = SettingCard(FIF.SAVE, "保存 API 配置", "保存到 config/agent.yml")
+        self.save_api_btn = PushButton("保存")
+        self.save_api_btn.clicked.connect(self.save_api_config)
+        api_save_card.right_layout.addWidget(self.save_api_btn)
+        content_layout.addWidget(api_save_card)
         
         content_layout.addStretch()
         
         scroll_area.setWidget(content_widget)
         main_layout.addWidget(scroll_area)
+
+    def load_api_config_values(self):
+        config = load_agent_config()
+        self.model_api_input.setText(str(config.get("dashscope_api_key", "") or ""))
+        self.amap_api_input.setText(str(config.get("amap_api_key", "") or ""))
+
+    def save_api_config(self):
+        try:
+            amap_plaintext = self.amap_api_input.text().strip()
+            dashscope_plaintext = self.model_api_input.text().strip()
+            save_agent_api_keys(
+                amap_api_key=amap_plaintext,
+                dashscope_api_key=dashscope_plaintext,
+            )
+            apply_runtime_api_env()
+            missing_env_keys = []
+            if not dashscope_plaintext and not (os.getenv("DASHSCOPE_API_KEY") or os.getenv("dashscope_api_key")):
+                missing_env_keys.append("大模型 API Key")
+            if not amap_plaintext and not (os.getenv("AMAP_API_KEY") or os.getenv("amap_api_key")):
+                missing_env_keys.append("高德 API Key")
+            if missing_env_keys:
+                InfoBar.warning(
+                    title="已保存，需补充配置",
+                    content=f"未检测到 {', '.join(missing_env_keys)}。{get_api_key_policy_message()}",
+                    orient=Qt.Orientation.Horizontal,
+                    isClosable=True,
+                    position=InfoBarPosition.TOP,
+                    duration=6000,
+                    parent=self
+                )
+            else:
+                InfoBar.success(
+                    title="成功",
+                    content=f"API 配置已保存。{get_api_key_policy_message()}",
+                    orient=Qt.Orientation.Horizontal,
+                    isClosable=True,
+                    position=InfoBarPosition.TOP,
+                    duration=4000,
+                    parent=self
+                )
+        except Exception as e:
+            InfoBar.error(
+                title="错误",
+                content=f"保存 API 配置失败: {str(e)}",
+                orient=Qt.Orientation.Horizontal,
+                isClosable=True,
+                position=InfoBarPosition.TOP,
+                duration=3000,
+                parent=self
+            )
     
     def get_project_root(self) -> str:
         return os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
@@ -246,52 +417,18 @@ class AdminSettingsView(QWidget):
             self, "选择知识库文件夹", ""
         )
         if folder_path:
-            try:
-                dest_dir = os.path.join(self.get_project_root(), "data")
-                if not os.path.exists(dest_dir):
-                    os.makedirs(dest_dir)
-                
-                imported_count = 0
-                supported_exts = ('.txt', '.csv', '.md', '.json')
-                
-                for filename in os.listdir(folder_path):
-                    if filename.lower().endswith(supported_exts):
-                        src_path = os.path.join(folder_path, filename)
-                        if os.path.isfile(src_path):
-                            dest_path = os.path.join(dest_dir, filename)
-                            shutil.copy(src_path, dest_path)
-                            imported_count += 1
-                
-                if imported_count > 0:
-                    InfoBar.success(
-                        title="成功",
-                        content=f"已导入 {imported_count} 个文件到知识库目录",
-                        orient=Qt.Orientation.Horizontal,
-                        isClosable=True,
-                        position=InfoBarPosition.TOP,
-                        duration=3000,
-                        parent=self
-                    )
-                else:
-                    InfoBar.warning(
-                        title="提示",
-                        content="未找到支持的文件(.txt/.csv/.md/.json)",
-                        orient=Qt.Orientation.Horizontal,
-                        isClosable=True,
-                        position=InfoBarPosition.TOP,
-                        duration=3000,
-                        parent=self
-                    )
-            except Exception as e:
-                InfoBar.error(
-                    title="错误",
-                    content=f"导入失败: {str(e)}",
-                    orient=Qt.Orientation.Horizontal,
-                    isClosable=True,
-                    position=InfoBarPosition.TOP,
-                    duration=3000,
-                    parent=self
-                )
+            dest_dir = os.path.join(self.get_project_root(), "data")
+            if not os.path.exists(dest_dir):
+                os.makedirs(dest_dir)
+            
+            self.loading_dialog = CustomProgressDialog("正在导入知识库", "准备导入...", self)
+            self.loading_dialog.show()
+            
+            self.kb_worker = KBImportWorker(folder_path, dest_dir)
+            self.kb_worker.finished.connect(self.on_kb_update_finished)
+            self.kb_worker.error.connect(self.on_kb_update_error)
+            self.kb_worker.progress.connect(self.on_kb_update_progress)
+            self.kb_worker.start()
     
     def import_kb_file(self):
         file_path, _ = QFileDialog.getOpenFileName(
@@ -316,6 +453,9 @@ class AdminSettingsView(QWidget):
                     duration=3000,
                     parent=self
                 )
+                
+                # 更新向量库
+                self.start_kb_update(f"文件已导入到 {dest_path}，正在更新知识库...")
             except Exception as e:
                 InfoBar.error(
                     title="\u9519\u8bef",
@@ -327,6 +467,53 @@ class AdminSettingsView(QWidget):
                     parent=self
                 )
     
+    def start_kb_update(self, msg: str):
+        self.loading_dialog = CustomProgressDialog("正在更新知识库", msg, self)
+        self.loading_dialog.show()
+        
+        self.kb_worker = KBUpdateWorker(rebuild=True)
+        self.kb_worker.finished.connect(self.on_kb_update_finished)
+        self.kb_worker.error.connect(self.on_kb_update_error)
+        self.kb_worker.progress.connect(self.on_kb_update_progress)
+        self.kb_worker.start()
+
+    def on_kb_update_progress(self, current, total, message):
+        if hasattr(self, 'loading_dialog') and self.loading_dialog.isVisible():
+            if total > 0:
+                self.loading_dialog.set_message(f"{message} ({current}/{total})")
+                self.loading_dialog.set_progress(current, total)
+            else:
+                self.loading_dialog.set_message(message)
+                self.loading_dialog.set_progress(0, 0)
+        
+    def on_kb_update_finished(self):
+        if hasattr(self, 'loading_dialog'):
+            self.loading_dialog.close()
+            
+        InfoBar.success(
+            title="更新完成",
+            content="知识库向量索引已更新",
+            orient=Qt.Orientation.Horizontal,
+            isClosable=True,
+            position=InfoBarPosition.TOP,
+            duration=3000,
+            parent=self
+        )
+        
+    def on_kb_update_error(self, error_msg: str):
+        if hasattr(self, 'loading_dialog'):
+            self.loading_dialog.close()
+            
+        InfoBar.error(
+            title="更新失败",
+            content=f"向量库更新失败: {error_msg}",
+            orient=Qt.Orientation.Horizontal,
+            isClosable=True,
+            position=InfoBarPosition.TOP,
+            duration=5000,
+            parent=self
+        )
+
     def open_prompt_folder(self):
         path = os.path.join(self.get_project_root(), "prompts")
         if os.path.exists(path):

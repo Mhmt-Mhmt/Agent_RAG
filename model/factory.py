@@ -4,7 +4,7 @@ from langchain_core.embeddings import Embeddings
 from langchain_community.chat_models.tongyi import BaseChatModel
 from langchain_community.embeddings import DashScopeEmbeddings
 from langchain_community.chat_models.tongyi import ChatTongyi
-from utils.config_handler import rag_conf
+from utils.config_handler import rag_conf, apply_runtime_api_env
 
 
 class BaseModelFactory(ABC):
@@ -15,12 +15,13 @@ class BaseModelFactory(ABC):
 
 class ChatModelFactory(BaseModelFactory):
     def generator(self) -> Optional[Embeddings | BaseChatModel]:
-        return ChatTongyi(model=rag_conf["chat_model_name"])
+        return ChatTongyi(model=rag_conf["chat_model_name"],api_key=apply_runtime_api_env())
 
 
 class EmbeddingsFactory(BaseModelFactory):
     def generator(self) -> Optional[Embeddings | BaseChatModel]:
-        return DashScopeEmbeddings(model=rag_conf["embedding_model_name"])
+
+        return DashScopeEmbeddings(model=rag_conf["embedding_model_name"],dashscope_api_key=apply_runtime_api_env())
 
 
 chat_model = ChatModelFactory().generator()

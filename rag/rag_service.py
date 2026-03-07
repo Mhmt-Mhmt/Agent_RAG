@@ -42,7 +42,15 @@ class RagSummarizeService(object):
         counter = 0
         for doc in context_docs:
             counter += 1
-            context += f"【参考资料{counter}】: 参考资料：{doc.page_content} | 参考元数据：{doc.metadata}\n"
+            source = doc.metadata.get('source', '未知来源')
+            if 'data' in source:
+                # 尝试只显示文件名
+                try:
+                    import os
+                    source = os.path.basename(source)
+                except:
+                    pass
+            context += f"【参考资料{counter}】(来源: {source}): {doc.page_content}\n"
 
         return self.chain.invoke(
             {

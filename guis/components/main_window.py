@@ -1,20 +1,20 @@
 import os
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QIcon, QAction, QFont
-from PySide6.QtWidgets import QApplication, QStackedWidget, QMenu
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import QApplication
 from qfluentwidgets import (NavigationItemPosition, FluentWindow, 
                             MessageBox, InfoBar, InfoBarPosition,
                             RoundMenu, Action, MenuAnimationType,
                             setTheme, Theme)
 from qfluentwidgets import FluentIcon as FIF
 
-from chat_service import ChatService
+from services.chat_service import ChatService
 
-from auth_service import AuthService
-from login_view import LoginView, RegisterDialog, LoginDialog
-from chat_view import ChatView
-from history_view import HistoryView
-from settings_view import SettingsView, AdminSettingsView
+from services.auth_service import AuthService
+from views.login_view import LoginView, RegisterDialog, LoginDialog
+from views.chat_view import ChatView
+from views.history_view import HistoryView
+from views.settings_view import SettingsView, AdminSettingsView
 
 
 class MainWindow(FluentWindow):
@@ -34,7 +34,8 @@ class MainWindow(FluentWindow):
     
     def init_window(self):
         self.resize(1000, 700)
-        self.setWindowTitle("智扫通机器人智能客服")
+        self.setWindowTitle("智能AI水利专家")
+        self.setWindowIcon(FIF.PEOPLE.icon())
         
         desktop = QApplication.screens()[0].availableGeometry()
         w, h = desktop.width(), desktop.height()
@@ -50,6 +51,7 @@ class MainWindow(FluentWindow):
         self.history_view = HistoryView(self)
         self.history_view.conversation_selected.connect(self.on_conversation_selected)
         self.history_view.conversation_deleted.connect(self.on_conversation_deleted)
+        self.history_view.conversations_cleared.connect(self.on_conversations_cleared)
         self.history_view.new_chat_clicked.connect(self.on_new_chat)
     
     def on_login_success(self):
@@ -147,6 +149,7 @@ class MainWindow(FluentWindow):
             """)
             # 更新聊天区域背景
             if hasattr(self, 'chat_view') and self.chat_view:
+                self.chat_view.apply_theme(theme)
                 self.chat_view.scroll_area.setStyleSheet("QScrollArea { background-color: #202020; border: none; }")
                 self.chat_view.chat_container.setStyleSheet("background-color: #202020;")
         else:
@@ -160,6 +163,7 @@ class MainWindow(FluentWindow):
             """)
             # 更新聊天区域背景
             if hasattr(self, 'chat_view') and self.chat_view:
+                self.chat_view.apply_theme(theme)
                 self.chat_view.scroll_area.setStyleSheet("QScrollArea { background-color: white; border: none; }")
                 self.chat_view.chat_container.setStyleSheet("background-color: white;")
     
@@ -268,6 +272,12 @@ class MainWindow(FluentWindow):
     
     def on_conversation_updated(self):
         self.history_view.refresh_list()
+
+    def on_conversations_cleared(self):
+        self.chat_view.clear_chat()
+        if self.is_logged_in:
+            ChatService.create_new_conversation()
+        self.switchTo(self.chat_view)
     
     def on_logout(self):
         msg_box = MessageBox(

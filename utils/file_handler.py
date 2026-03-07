@@ -2,7 +2,7 @@ import os
 import hashlib
 from utils.logger_handler import logger
 from langchain_core.documents import Document
-from langchain_community.document_loaders import PyPDFLoader, TextLoader
+from langchain_community.document_loaders import PyPDFLoader, TextLoader, UnstructuredMarkdownLoader
 
 
 def get_file_md5_hex(filepath: str):     # 获取文件的md5的十六进制字符串
@@ -57,3 +57,15 @@ def pdf_loader(filepath: str, passwd=None) -> list[Document]:
 
 def txt_loader(filepath: str) -> list[Document]:
     return TextLoader(filepath, encoding="utf-8").load()
+
+
+def md_loader(filepath: str) -> list[Document]:
+    # 使用 UnstructuredMarkdownLoader 加载 markdown 文件
+    # mode="elements" 会将文档拆分为多个元素（标题、段落等）
+    # 但为了兼容性，这里我们默认使用 single 模式，或者直接用 TextLoader 也可以
+    try:
+        return UnstructuredMarkdownLoader(filepath).load()
+    except ImportError:
+        # 如果没有安装 unstructured 库，回退到 TextLoader
+        logger.warning(f"未检测到 unstructured 库，降级使用 TextLoader 加载 {filepath}")
+        return TextLoader(filepath, encoding="utf-8").load()

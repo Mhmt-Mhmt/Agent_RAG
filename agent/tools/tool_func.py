@@ -1,20 +1,20 @@
 import requests
 
-from utils.config_handler import agent_conf
+from utils.config_handler import get_amap_api_key
 from utils.logger_handler import logger
 
 
 def _get_amap_key() -> str:
-    return agent_conf.get("amap_api_key", "")
+    return get_amap_api_key()
 
 
 def _get_public_ip() -> str | None:
     """获取用户公网IP地址"""
     try:
-        # 方案1: 尝试从streamlit获取用户真实IP
+        # 尝试从streamlit获取用户真实IP
         try:
             import streamlit as st
-            # 获取请求头中的真实IP（适用于反向代理场景）
+            # 获取请求头中的真实IP
             headers = st.context.headers
             # 优先从 X-Forwarded-For 获取真实客户端IP
             forwarded_for = headers.get("X-Forwarded-For")
@@ -31,7 +31,7 @@ def _get_public_ip() -> str | None:
         except Exception as e:
             logger.warning(f"[获取公网IP]从streamlit获取用户IP失败: {e}")
 
-        # 方案2: 回退到调用外部API获取IP（这会获取服务器IP）
+        # 回退到调用外部API获取IP（这会获取服务器IP）
         response = requests.get("http://httpbin.org/ip", timeout=10)
         response.raise_for_status()
         ip_data = response.json()
@@ -45,7 +45,6 @@ def _get_public_ip() -> str | None:
 
 def _get_city_by_ip_amap(ip: str) -> str | None:
     amap_key = _get_amap_key()
-    print(f'amap_key:{amap_key}')
     if not ip or not amap_key:
         logger.warning("[高德IP定位]IP或API密钥为空")
         return None
@@ -66,7 +65,6 @@ def _get_city_by_ip_amap(ip: str) -> str | None:
         # 提取城市名称
         logger.info(f'[高德IP定位] 返回数据: {ip_data}')
         city = ip_data.get("city")
-        # 处理空值
         if not city or city == "[]":
             logger.warning("[高德IP定位]IP定位未返回具体城市")
             return None
@@ -78,7 +76,7 @@ def _get_city_by_ip_amap(ip: str) -> str | None:
         return None
 
 def _get_weather_by_city_amap(city: str) -> dict | None:
-    """根据城市名称获取天气信息（使用高德天气API）"""
+    """根据城市名称获取天气信息"""
     amap_key = _get_amap_key()
     if not city or not amap_key:
         logger.warning("[高德天气API]城市或API密钥为空")
@@ -98,7 +96,6 @@ def _get_weather_by_city_amap(city: str) -> dict | None:
         if weather_data.get("status") != "1":
             logger.warning(f"[高德天气API]获取天气失败: {weather_data.get('info')}")
             return None
-
         lives = weather_data.get("lives", [])
         if not lives:
             logger.warning(f"[高德天气API]未查询到{city}的天气信息")
@@ -111,7 +108,8 @@ def _get_weather_by_city_amap(city: str) -> dict | None:
             "温度": weather_info.get("temperature", "未知") + "℃",
             "湿度": weather_info.get("humidity", "未知") + "%",
             "风向": weather_info.get("winddirection", "未知"),
-            "风力": weather_info.get("windpower", "未知") + "级"
+            "风力": weather_info.get("windpower", "未知") + "级",
+            "报告时间": weather_info.get("reporttime", "未知")
         }
         logger.info(f"[高德天气API]成功获取{city}天气: {result}")
         return result

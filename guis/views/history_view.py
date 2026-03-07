@@ -5,7 +5,7 @@ from qfluentwidgets import (PushButton, SubtitleLabel, CaptionLabel,
                             CardWidget, ToolButton, MessageBox)
 from qfluentwidgets import FluentIcon as FIF
 
-from chat_service import ChatService
+from services.chat_service import ChatService
 
 
 class HistoryItem(CardWidget):
@@ -54,6 +54,7 @@ class HistoryItem(CardWidget):
 class HistoryView(QWidget):
     conversation_selected = Signal(int)
     conversation_deleted = Signal(int)
+    conversations_cleared = Signal()
     new_chat_clicked = Signal()
     
     def __init__(self, parent=None):
@@ -75,6 +76,11 @@ class HistoryView(QWidget):
         self.new_chat_btn.setIcon(FIF.ADD)
         self.new_chat_btn.clicked.connect(lambda: self.new_chat_clicked.emit())
         header_layout.addWidget(self.new_chat_btn)
+
+        self.clear_all_btn = PushButton("一键清空")
+        self.clear_all_btn.setIcon(FIF.DELETE)
+        self.clear_all_btn.clicked.connect(self.on_clear_all)
+        header_layout.addWidget(self.clear_all_btn)
         
         main_layout.addLayout(header_layout)
         
@@ -122,3 +128,14 @@ class HistoryView(QWidget):
             ChatService.delete_conversation(conversation_id)
             self.refresh_list()
             self.conversation_deleted.emit(conversation_id)
+
+    def on_clear_all(self):
+        msg_box = MessageBox(
+            "确认清空",
+            "确定要一键清空全部历史对话吗？删除后无法恢复。",
+            self
+        )
+        if msg_box.exec():
+            ChatService.delete_all_conversations()
+            self.refresh_list()
+            self.conversations_cleared.emit()

@@ -5,9 +5,11 @@ import re
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from typing import Generator, Optional, Tuple
-from database import ConversationDAO, MessageDAO
-from auth_service import AuthService
+from services.database import ConversationDAO, MessageDAO
+from services.auth_service import AuthService
 from agent.react_agent import ReactAgent
+from utils.config_handler import get_api_key_policy_message, get_dashscope_api_key_source
+from utils.logger_handler import logger
 
 
 class ChatService:
@@ -68,6 +70,14 @@ class ChatService:
         ConversationDAO.delete_conversation(conversation_id)
         if cls._current_conversation_id == conversation_id:
             cls._current_conversation_id = None
+
+    @classmethod
+    def delete_all_conversations(cls):
+        user = AuthService.get_current_user()
+        if not user:
+            return
+        ConversationDAO.delete_conversations_by_user(user["id"])
+        cls._current_conversation_id = None
     
     @classmethod
     def send_message(cls, content: str) -> Generator[str, None, None]:
@@ -87,13 +97,13 @@ class ChatService:
                 full_response.append(chunk)
                 yield chunk
         except Exception as e:
-            error_msg = f"生成回复时出错: {str(e)}"
+            logger.error(f"[聊天服务]生成回复失败: {str(e)}")
+            error_msg = cls.format_user_friendly_error(str(e))
             full_response.append(error_msg)
             yield error_msg
         
         final_response = "".join(full_response).strip()
         if final_response:
-            # 解析思考内容和正文
             thinking_content, main_content = cls.parse_thinking_and_content(final_response)
             MessageDAO.create_message(
                 cls._current_conversation_id, 
@@ -110,8 +120,7 @@ class ChatService:
     @classmethod
     def parse_thinking_and_content(cls, text: str) -> Tuple[Optional[str], str]:
         """解析思考内容和正文"""
-        think_pattern = r'<think>(.*?)</think>'
-        think_match = re.search(think_pattern, text, re.DOTALL)
+        think_match = re.search(r'<think>(.*?)</think>', text, re.DOTALL)
         
         if think_match:
             thinking_content = think_match.group(1).strip()
@@ -119,6 +128,32 @@ class ChatService:
             return thinking_content, main_content
         else:
             return None, text
+
+    @classmethod
+    def format_user_friendly_error(cls, error_text: str) -> str:
+        text = str(error_text or "")
+        lower_text = text.lower()
+        key_error_patterns = [
+            "invalidapikey",
+            "invalid api-key",
+            "status_code: 401",
+            "unauthorized",
+            "authentication",
+            "apikey",
+        ]
+        if any(pattern in lower_text for pattern in key_error_patterns):
+            source = get_dashscope_api_key_source()
+            source_text = "明文配置" if source == "plaintext" else ("环境变量" if source == "env" else "未检测到可用配置")
+            return (
+                "当前 API Key 校验失败，暂时无法调用大模型。\n"
+                f"当前取值来源：{source_text}。\n"
+                "请先在“管理-API 配置”中检查并更新 Key。\n"
+                f"{get_api_key_policy_message()}"
+            )
+        return (
+            "生成回复失败，请稍后重试。\n"
+            "若问题持续，请检查网络连接和 API Key 配置。"
+        )
     
     @classmethod
     def clear_current_conversation(cls):

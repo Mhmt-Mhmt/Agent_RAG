@@ -208,6 +208,17 @@ class ConversationDAO:
             cursor.execute('DELETE FROM conversations WHERE id = ?', (conversation_id,))
             conn.commit()
 
+    @staticmethod
+    def delete_conversations_by_user(user_id: int):
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('SELECT id FROM conversations WHERE user_id = ?', (user_id,))
+            conversation_ids = [row["id"] for row in cursor.fetchall()]
+            for conversation_id in conversation_ids:
+                cursor.execute('DELETE FROM messages WHERE conversation_id = ?', (conversation_id,))
+            cursor.execute('DELETE FROM conversations WHERE user_id = ?', (user_id,))
+            conn.commit()
+
 
 class MessageDAO:
     @staticmethod

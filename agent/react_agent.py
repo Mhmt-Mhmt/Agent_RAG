@@ -2,7 +2,7 @@ from langchain.agents import create_agent
 from model.factory import chat_model
 from utils.prompt_loader import load_system_prompts
 from agent.tools.agent_tools import (rag_summarize, get_weather, get_user_location)
-from agent.tools.middleware import monitor_tool, log_before_model, report_prompt_switch
+from agent.tools.middleware import monitor_tool, log_before_model
 
 
 class ReactAgent:
@@ -10,8 +10,8 @@ class ReactAgent:
         self.agent = create_agent(
             model=chat_model,
             system_prompt=load_system_prompts(),
-            tools=[ get_weather, get_user_location],
-            middleware=[monitor_tool, log_before_model, report_prompt_switch],
+            tools=[rag_summarize, get_weather, get_user_location],
+            middleware=[monitor_tool, log_before_model],
         )
 
     def execute_stream(self, query: str):
@@ -24,12 +24,15 @@ class ReactAgent:
         # 第三个参数context就是上下文runtime中的信息，就是我们做提示词切换的标记
         for chunk in self.agent.stream(input_dict, stream_mode="values", context={"report": False}):
             latest_message = chunk["messages"][-1]
+            # 过滤掉非AI角色的消息（主要是过滤掉作为输入的User消息）
+            if hasattr(latest_message, 'type') and latest_message.type != 'ai':
+                continue
             if latest_message.content:
-                yield latest_message.content.strip() + "\n"
-
+                yield latest_message.content
+            # print(chunk, end="", flush=True)
 
 if __name__ == '__main__':
     agent = ReactAgent()
 
-    for chunk in agent.execute_stream("给我生成我的使用报告"):
+    for chunk in agent.execute_stream("帮我查询所在的城市天气"):
         print(chunk, end="", flush=True)

@@ -5,10 +5,10 @@ from PySide6.QtGui import QKeyEvent
 from qfluentwidgets import (TextEdit, PushButton, SubtitleLabel,
                             ProgressRing, SwitchButton, CaptionLabel)
 from qfluentwidgets import FluentIcon as FIF
-from chat_bubble import ChatBubble
+from components.chat_bubble import ChatBubble
 import re
 
-from chat_service import ChatService
+from services.chat_service import ChatService
 
 
 class ChatTextEdit(TextEdit):
@@ -16,8 +16,9 @@ class ChatTextEdit(TextEdit):
     
     def keyPressEvent(self, event: QKeyEvent):
         if event.key() == Qt.Key.Key_Return or event.key() == Qt.Key.Key_Enter:
-            if event.modifiers() == Qt.KeyboardModifier.ControlModifier:
-                super().keyPressEvent(event)
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self.insertPlainText("\n")
+                return
             else:
                 self.enter_pressed.emit()
                 return
@@ -26,6 +27,7 @@ class ChatTextEdit(TextEdit):
 
 class ChatWorker(QThread):
     chunk_received = Signal(str)
+    content_replaced = Signal(str)
     thinking_received = Signal(str)
     thinking_completed = Signal()  # 思考完成信号
     finished_signal = Signal()
@@ -41,60 +43,78 @@ class ChatWorker(QThread):
     
     def run(self):
         try:
-            from chat_service import ChatService
+            from services.chat_service import ChatService
             full_text = ""
             
-            for chunk in ChatService.send_message(self.message):
-                full_text += chunk
-                self.parse_and_emit(full_text)
+            # 用于检测内容变化的缓存
+            last_thinking_content = ""
+            last_answer_content = ""
             
+            for chunk in ChatService.send_message(self.message):
+                # 模拟流式输出的打字机效果，增加极短的延迟
+                QThread.msleep(10)  # 10ms 延迟，即 0.01s
+                full_text = chunk
+                
+                # 解析思考内容和正文
+                thinking_content, answer_content = self.parse_content(full_text)
+                
+                # 发送思考内容增量
+                if self.deep_thinking and thinking_content and thinking_content != last_thinking_content:
+                    # 计算增量
+                    if thinking_content.startswith(last_thinking_content):
+                        diff = thinking_content[len(last_thinking_content):]
+                        if diff:
+                            self.thinking_received.emit(diff)
+                    else:
+                        # 如果不是追加（极少情况），可能需要重置或发送全量（这里简化处理，假设总是追加）
+                        pass
+                    last_thinking_content = thinking_content
+                
+                # 发送正文内容增量
+                if answer_content and answer_content != last_answer_content:
+                    if answer_content.startswith(last_answer_content):
+                        diff = answer_content[len(last_answer_content):]
+                        if diff:
+                            self.chunk_received.emit(diff)
+                    else:
+                        self.content_replaced.emit(answer_content)
+                    last_answer_content = answer_content
+                
+                # 检查是否刚刚完成了思考（即有了answer_content，且之前在思考）
+                if self.deep_thinking and not self.thinking_done and '<think>' in full_text and '</think>' in full_text:
+                    self.thinking_done = True
+                    self.thinking_completed.emit()
+
             self.finished_signal.emit()
         except Exception as e:
             self.error_signal.emit(str(e))
+
+    def parse_content(self, text: str):
+        """解析文本，分离思考内容和正文"""
+        think_match = re.search(r'<think>(.*?)</think>', text, re.DOTALL)
+        
+        thinking_content = ""
+        answer_content = ""
+        
+        if think_match:
+            thinking_content = think_match.group(1).strip()
+            # 正文是思考标签之后的内容
+            answer_content = text[think_match.end():].strip()
+        elif '<think>' in text:
+            # 正在思考，没有结束标签
+            think_start = text.find('<think>') + len('<think>')
+            thinking_content = text[think_start:].strip()
+            answer_content = "" # 还在思考中，没有正文
+        else:
+            # 没有思考标签，全是正文
+            thinking_content = ""
+            answer_content = text.strip()
+            
+        return thinking_content, answer_content
     
     def parse_and_emit(self, full_text: str):
-        """解析并发送思考内容和正文"""
-        think_pattern = r'<think>(.*?)</think>'
-        think_match = re.search(think_pattern, full_text, re.DOTALL)
-        
-        # 情况1：正在思考中（有<think>但没有</think>）
-        if '<think>' in full_text and '</think>' not in full_text:
-            if self.deep_thinking:
-                think_start = full_text.find('<think>') + len('<think>')
-                thinking_text = full_text[think_start:]
-                if thinking_text != self.thinking_buffer:
-                    new_content = thinking_text[len(self.thinking_buffer):]
-                    self.thinking_buffer = thinking_text
-                    self.thinking_received.emit(new_content)
-        
-        # 情况2：思考完成（匹配到完整的<think>...</think>）
-        elif think_match:
-            # 思考内容
-            thinking_text = think_match.group(1).strip()
-            if self.deep_thinking and not self.thinking_done:
-                # 发送剩余的思考内容
-                if thinking_text != self.thinking_buffer:
-                    remaining = thinking_text[len(self.thinking_buffer):] if len(thinking_text) > len(self.thinking_buffer) else ""
-                    if remaining:
-                        self.thinking_received.emit(remaining)
-                    self.thinking_buffer = thinking_text
-                self.thinking_done = True
-                self.thinking_completed.emit()
-            
-            # 正文内容（</think>标签后的内容）
-            content_after = full_text[think_match.end():].strip()
-            if content_after != self.content_buffer:
-                new_content = content_after[len(self.content_buffer):]
-                self.content_buffer = content_after
-                if new_content:
-                    self.chunk_received.emit(new_content)
-        
-        # 情况3：没有think标签，直接输出
-        else:
-            if full_text != self.content_buffer:
-                new_content = full_text[len(self.content_buffer):]
-                self.content_buffer = full_text
-                self.chunk_received.emit(new_content)
+        """废弃，使用新的处理逻辑"""
+        pass
 
 
 class ChatView(QWidget):
@@ -238,14 +258,16 @@ class ChatView(QWidget):
     
     def add_message_bubble(self, content: str, role: str, thinking_content: str = None) -> ChatBubble:
         bubble = ChatBubble(content, role)
+        normalized_role = str(role).lower()
+        is_user_message = normalized_role in ("user", "human", "admin", "manager")
         
-        # 如果是assistant消息且有思考内容，添加思考卡片
-        if role == "assistant" and thinking_content:
+        if (not is_user_message) and thinking_content:
             thinking_card = bubble.add_thinking_card()
             thinking_card.set_thinking_content(thinking_content)
             thinking_card.set_completed()
-        
-        self.chat_layout.insertWidget(self.chat_layout.count() - 1, bubble)
+
+        alignment = Qt.AlignmentFlag.AlignRight if is_user_message else Qt.AlignmentFlag.AlignLeft
+        self.chat_layout.insertWidget(self.chat_layout.count() - 1, bubble, 0, alignment)
         
         QThread.msleep(50)
         self.scroll_to_bottom()
@@ -268,17 +290,14 @@ class ChatView(QWidget):
         self.add_message_bubble(message, "user")
         
         self.current_assistant_bubble = self.add_message_bubble("", "assistant")
-        
-        if self.deep_thinking_enabled:
-            self.current_thinking_card = self.current_assistant_bubble.add_thinking_card()
-        else:
-            self.current_thinking_card = None
+        self.current_thinking_card = None
         
         self.send_btn.setEnabled(False)
         self.loading_ring.setVisible(True)
         
         self.chat_worker = ChatWorker(message, self.deep_thinking_enabled)
         self.chat_worker.chunk_received.connect(self.on_chunk_received)
+        self.chat_worker.content_replaced.connect(self.on_content_replaced)
         self.chat_worker.thinking_received.connect(self.on_thinking_received)
         self.chat_worker.thinking_completed.connect(self.on_thinking_completed)
         self.chat_worker.finished_signal.connect(self.on_generation_finished)
@@ -289,8 +308,17 @@ class ChatView(QWidget):
         if self.current_assistant_bubble:
             self.current_assistant_bubble.append_content(chunk)
             self.scroll_to_bottom()
+            
+    def on_content_replaced(self, content: str):
+        if self.current_assistant_bubble:
+            self.current_assistant_bubble.update_content(content)
+            self.scroll_to_bottom()
     
     def on_thinking_received(self, chunk: str):
+        # Ensure thinking card exists if we receive thinking content
+        if not self.current_thinking_card and self.current_assistant_bubble:
+            self.current_thinking_card = self.current_assistant_bubble.add_thinking_card()
+            
         if self.current_thinking_card:
             self.current_thinking_card.append_thinking_content(chunk)
             self.scroll_to_bottom()
@@ -299,14 +327,16 @@ class ChatView(QWidget):
         """思考完成时调用"""
         if self.current_thinking_card:
             self.current_thinking_card.set_completed()
+            self.scroll_to_bottom()
     
     def on_generation_finished(self):
         self.send_btn.setEnabled(True)
         self.loading_ring.setVisible(False)
         
-        # 如果思考卡片存在且未完成，标记为完成
-        if self.current_thinking_card and not self.current_thinking_card.is_expanded:
+        # 如果思考卡片存在，确保标记为完成（这会触发折叠）
+        if self.current_thinking_card:
             self.current_thinking_card.set_completed()
+            self.scroll_to_bottom()
         
         self.current_assistant_bubble = None
         self.current_thinking_card = None
@@ -316,7 +346,8 @@ class ChatView(QWidget):
         self.send_btn.setEnabled(True)
         self.loading_ring.setVisible(False)
         if self.current_assistant_bubble:
-            self.current_assistant_bubble.append_content(f"\n\n错误: {error}")
+            friendly_error = ChatService.format_user_friendly_error(error)
+            self.current_assistant_bubble.append_content(f"\n\n{friendly_error}")
         self.current_assistant_bubble = None
         self.current_thinking_card = None
     

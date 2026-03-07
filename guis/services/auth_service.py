@@ -2,7 +2,7 @@ import hashlib
 import re
 import json
 from typing import Optional, Tuple
-from database import UserDAO, AppSettingsDAO
+from services.database import UserDAO, AppSettingsDAO
 
 
 ADMIN_EMAIL = "manager"

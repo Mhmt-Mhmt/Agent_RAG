@@ -5,7 +5,7 @@ from qfluentwidgets import (LineEdit, PasswordLineEdit, PushButton,
                             SubtitleLabel, CaptionLabel, HyperlinkButton,
                             InfoBar, InfoBarPosition, MessageBox)
 
-from auth_service import AuthService
+from services.auth_service import AuthService
 
 
 class LoginView(QWidget):
